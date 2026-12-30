@@ -69,7 +69,8 @@ def load_data():
     divisions = pd.read_csv(PROCESSED / "divisions.csv")
     image_index = pd.read_csv(PROCESSED / "image_index.csv")
 
-    pairs = sort_daughters(pairs)
+    if (pairs["daughter_1_id"] > pairs["daughter_2_id"]).any():
+        raise ValueError("Candidate daughter IDs are not in canonical order.")
 
     truth = divisions[["colony", "mother_original", "daughter_1_original", "daughter_2_original", "split"]].copy()
 
@@ -95,33 +96,41 @@ def load_data():
 
 
 def build_training_data(pairs, tracks, truth):
-    mother_splits = truth[MOTHER_KEYS + ["split"]].rename(columns={"split": "truth_split"})
+    from train_association import attach_labels
 
-    data = pairs.merge(mother_splits, on=MOTHER_KEYS, how="left", validate="many_to_one")
+    divisions = pd.read_csv(PROCESSED / "divisions.csv")
 
-    positive_keys = pd.MultiIndex.from_frame(truth[PAIR_KEYS])
-    candidate_keys = pd.MultiIndex.from_frame(data[PAIR_KEYS])
+    data = pairs[PAIR_KEYS].copy()
 
-    data["is_positive"] = candidate_keys.isin(positive_keys)
+    columns = ["colony", "original_id", "curated_id", "split"]
 
-    track_splits = tracks.set_index(["colony", "original_id"])["split"]
+    for role, id_column in [
+        ("m", "mother_id"),
+        ("d1", "daughter_1_id"),
+        ("d2", "daughter_2_id")
+    ]:
+        lookup = tracks[columns].rename(columns={
+            "original_id": id_column,
+            "curated_id": f"{role}_curated_id",
+            "split": f"{role}_split"
+        })
 
-    for role in ["mother", "daughter_1", "daughter_2"]:
-        keys = pd.MultiIndex.from_arrays([data["colony"], data[f"{role}_id"]])
-        data[f"{role}_split"] = track_splits.reindex(keys).to_numpy()
+        data = data.merge(
+            lookup,
+            on=["colony", id_column],
+            how="left",
+            validate="many_to_one"
+        )
 
-    eligible = (
+    data = attach_labels(data, divisions)
+
+    train = data[
         (data["truth_split"] == "train") &
-        (data["mother_split"] == "train") &
-        (data["daughter_1_split"] == "train") &
-        (data["daughter_2_split"] == "train")
-    )
+        data["usable_supervised"]
+    ].copy()
 
-    train = data.loc[eligible].copy()
-    train["label"] = train["is_positive"].astype(int)
-
-    positives = int(train["label"].sum())
-    negatives = len(train) - positives
+    positives = int((train["label"] == 1).sum())
+    negatives = int((train["label"] == 0).sum())
 
     print("\nSUPERVISED TRAINING DATA")
     print(f"Positive pairs: {positives:,}")
@@ -129,7 +138,9 @@ def build_training_data(pairs, tracks, truth):
     print(f"Total training pairs: {len(train):,}")
 
     if positives != 765 or negatives != 6459:
-        raise ValueError("Training labels differ from the classical baseline. Check train_association.py.")
+        raise ValueError(
+            "Training labels differ from the classical baseline."
+        )
 
     return train
 
