@@ -1,4 +1,3 @@
-
 from pathlib import Path
 from itertools import combinations
 import numpy as np
@@ -63,6 +62,8 @@ def generate_candidates(tracks, mothers):
                 midpoint_distance = np.hypot(midpoint_x - m["end_centroid_x"], midpoint_y - m["end_centroid_y"])
                 mother_volume = m["end_volume"]
                 daughter_volume_sum = d1.start_volume + d2.start_volume
+                v_min = min(d1.start_volume, d2.start_volume)
+                v_max = max(d1.start_volume, d2.start_volume)
 
                 pairs.append({
                     "colony": colony, "mother_id": mother_id,
@@ -75,7 +76,7 @@ def generate_candidates(tracks, mothers):
                     "daughter_start_gap": abs(d1.start_index_sequence - d2.start_index_sequence),
                     "mother_end_volume": mother_volume,
                     "daughter_1_volume": d1.start_volume, "daughter_2_volume": d2.start_volume,
-                    "daughter_volume_ratio": min(d1.start_volume, d2.start_volume) / max(d1.start_volume, d2.start_volume) if max(d1.start_volume, d2.start_volume) > 0 else np.nan,
+                    "daughter_volume_ratio": v_min / v_max if v_max > 0 else np.nan,
                     "combined_volume_ratio": daughter_volume_sum / mother_volume if mother_volume > 0 else np.nan,
                     "daughter_1_formation": d1.start_formation, "daughter_2_formation": d2.start_formation
                 })
@@ -89,8 +90,10 @@ def evaluate_recall(edges, pairs, divisions, mothers, tracks):
     print("=" * 60)
 
     mother_keys = set(zip(mothers["colony"], mothers["original_id"]))
-    edge_keys = set(zip(edges["colony"], edges["mother_id"], edges["daughter_id"])) if not edges.empty else set()
-    pair_keys = set(zip(pairs["colony"], pairs["mother_id"], pairs["daughter_1_id"], pairs["daughter_2_id"])) if not pairs.empty else set()
+    edge_cols = ["colony", "mother_id", "daughter_id"]
+    pair_cols = ["colony", "mother_id", "daughter_1_id", "daughter_2_id"]
+    edge_keys = set(edges[edge_cols].itertuples(index=False, name=None)) if not edges.empty else set()
+    pair_keys = set(pairs[pair_cols].itertuples(index=False, name=None)) if not pairs.empty else set()
     track_lookup = tracks.set_index(["colony", "original_id"])
 
     results = []
