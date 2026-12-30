@@ -16,3 +16,4 @@ tqdm
 pyyaml
 networkx
 pytest
+xgboost
