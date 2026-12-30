@@ -26,6 +26,7 @@ PARAMETERS = {
     "percentile_normalization": [(0.1, 99.9), (1, 99.5), (2, 98)]
 }
 
+
 def load_volume(colony, mother_id):
     cache_path = CACHE / f"{colony}_mother_{mother_id}.npz"
 
@@ -109,8 +110,10 @@ def nonlocal_means(volumes, strength):
                 result[t, z] = image
                 continue
 
-            result[t, z] = denoise_nl_means(image, h=strength * sigma, sigma=sigma,
-                                            patch_size=5, patch_distance=5, fast_mode=True, preserve_range=True)
+            result[t, z] = denoise_nl_means(
+                image, h=strength * sigma, sigma=sigma,
+                patch_size=5, patch_distance=5, fast_mode=True, preserve_range=True
+            )
 
     return result
 
@@ -198,6 +201,8 @@ def parameter_title(method, parameter):
 
 def plot_comparison(volumes, method, frames, mother_end, colony, mother_id):
     original = volumes.max(axis=1)
+    low, high = display_limits(original)
+
     results = [original]
     titles = ["Original (min-max)"]
 
@@ -212,7 +217,7 @@ def plot_comparison(volumes, method, frames, mother_end, colony, mother_id):
     for row, t in enumerate(frames):
         for col, images in enumerate(results):
             ax = axes[row, col]
-            ax.imshow(images[row], cmap="gray", vmin=0, vmax=1, interpolation="nearest")
+            ax.imshow(images[row], cmap="gray", vmin=low, vmax=high, interpolation="nearest")
             ax.axis("off")
 
             if row == 0:
@@ -222,10 +227,12 @@ def plot_comparison(volumes, method, frames, mother_end, colony, mother_id):
         axes[row, 0].text(-0.12, 0.5, label, transform=axes[row, 0].transAxes, rotation=90, ha="center", va="center", fontsize=11)
 
     method_name = method.replace("_", " ").title()
+
     fig.suptitle(f"{colony.capitalize()} colony — Mother {mother_id}: {method_name}")
     fig.tight_layout(rect=[0.05, 0, 1, 0.96])
 
     FIGURES.mkdir(parents=True, exist_ok=True)
+
     output_path = FIGURES / f"{colony}_mother_{mother_id}_{method}.png"
     fig.savefig(output_path, dpi=300, bbox_inches="tight")
 
