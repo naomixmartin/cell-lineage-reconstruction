@@ -151,25 +151,36 @@ def compute_normalization(train, frame_lookup):
         for frame in range(row.sequence_start, row.sequence_end + 1):
             paths.add(frame_lookup[(row.colony, row.mother_id, frame)])
 
-    minimum, maximum = np.inf, -np.inf
+    rng = np.random.default_rng(SEED)
+    pixels = []
 
     for path in tqdm(sorted(paths), desc="Training normalization"):
-        data = load_frame(path)
-        pixels = data["fluorescence"][data["valid"].astype(bool)]
+        with np.load(path) as data:
+            values = data["fluorescence"][data["valid"]]
+            if len(values) > 0:
+                pixels.append(rng.choice(values, size=min(1024, len(values)), replace=False))
 
-        if pixels.size:
-            minimum = min(minimum, float(pixels.min()))
-            maximum = max(maximum, float(pixels.max()))
+    pixels = np.concatenate(pixels).astype(np.float32)
 
-    if not np.isfinite(minimum) or maximum <= minimum:
-        raise ValueError("Invalid normalization range")
+    lower_fit, upper_fit = np.percentile(pixels, [1, 99])
+    central_pixels = pixels[(pixels >= lower_fit) & (pixels <= upper_fit)]
+
+    mean = float(central_pixels.mean())
+    std = float(central_pixels.std())
+
+    lower = max(0.0, mean - 2 * std)
+    upper = mean + 6 * std
 
     print(f"\nUnique training frames: {len(paths):,}")
-    print(f"Training fluorescence min/max: {minimum:.1f}/{maximum:.1f}")
+    print(f"Sampled training pixels: {len(pixels):,}")
+    print(f"Robust Gaussian mean/std: {mean:.3f}/{std:.3f}")
+    print(f"Auto-contrast bounds: {lower:.3f}/{upper:.3f}")
+    print(f"Lower clipped pixels: {100 * np.mean(pixels < lower):.3f}%")
+    print(f"Upper clipped pixels: {100 * np.mean(pixels > upper):.3f}%")
 
     FRAME_CACHE.clear()
 
-    return minimum, maximum
+    return lower, upper
 
 
 class TemporalAssociationDataset(Dataset):
