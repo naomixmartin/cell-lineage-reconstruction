@@ -14,8 +14,16 @@ from tqdm.auto import tqdm
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPORAL = ROOT / "data/processed/temporal"
-MODELS = ROOT / "models"
-RESULTS = ROOT / "results/temporal_cnn_gru"
+
+DRIVE = Path("/content/drive/MyDrive/cell-lineage-reconstruction")
+if Path("/content").is_dir() and not DRIVE.is_dir():
+    raise RuntimeError("Google Drive is not mounted or the project directory is missing.")
+
+OUTPUT_ROOT = DRIVE if DRIVE.is_dir() else ROOT
+
+MODELS = OUTPUT_ROOT / "models"
+RESULTS = OUTPUT_ROOT / "results/temporal_cnn_gru"
+
 MODELS.mkdir(parents=True, exist_ok=True)
 RESULTS.mkdir(parents=True, exist_ok=True)
 
@@ -554,6 +562,8 @@ def main():
     print(f"Batch size: {args.batch_size}")
     print(f"DataLoader workers: {args.num_workers}")
     print("Mixed precision: Disabled")
+    print(f"Checkpoint directory: {MODELS}")
+    print(f"Results directory: {RESULTS}")
 
     if DEVICE.type == "cuda":
         print(f"GPU: {torch.cuda.get_device_name(0)}")
