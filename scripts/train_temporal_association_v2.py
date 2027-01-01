@@ -1,5 +1,7 @@
 import argparse
+import json
 import random
+import re
 import time
 from pathlib import Path
 import matplotlib.pyplot as plt
@@ -16,9 +18,6 @@ ROOT = v1.ROOT
 OUTPUT_ROOT = v1.OUTPUT_ROOT
 MODELS = OUTPUT_ROOT / "models"
 RESULTS = OUTPUT_ROOT / "results/temporal_cnn_gru_v2"
-MODELS.mkdir(parents=True, exist_ok=True)
-RESULTS.mkdir(parents=True, exist_ok=True)
-
 CHECKPOINT = MODELS / "temporal_cnn_gru_v2.pt"
 LATEST_CHECKPOINT = MODELS / "temporal_cnn_gru_v2_latest.pt"
 
@@ -31,11 +30,15 @@ MAX_EPOCHS = 50
 LEARNING_RATE = 1e-3
 WEIGHT_DECAY = 1e-4
 PATIENCE = 7
+SCHEDULER_PATIENCE = 3
+SCHEDULER_FACTOR = 0.5
 EMBEDDING_DIM = 128
 HIDDEN_DIM = 128
 DROPOUT = 0.3
 PAIR_CHUNK_SIZE = 128
 FEATURE_SIZE = 16
+NORMALIZATION = "batchnorm"
+NORM_GROUPS = 8
 DEVICE = v1.DEVICE
 KEYS = v1.KEYS
 EXPECTED_DIVISIONS = v1.EXPECTED_DIVISIONS
@@ -45,6 +48,81 @@ def atomic_save(state, path):
     temporary = path.with_suffix(".tmp")
     torch.save(state, temporary)
     temporary.replace(path)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument("--run-name", default="temporal_cnn_gru_v2")
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--num-workers", type=int, default=NUM_WORKERS)
+    parser.add_argument("--epochs", type=int, default=MAX_EPOCHS)
+    parser.add_argument("--lr", type=float, default=LEARNING_RATE)
+    parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
+    parser.add_argument("--dropout", type=float, default=DROPOUT)
+    parser.add_argument("--normalization", choices=["batchnorm", "groupnorm"], default=NORMALIZATION)
+    parser.add_argument("--norm-groups", type=int, default=NORM_GROUPS)
+    parser.add_argument("--scheduler-patience", type=int, default=SCHEDULER_PATIENCE)
+    parser.add_argument("--scheduler-factor", type=float, default=SCHEDULER_FACTOR)
+    parser.add_argument("--early-stopping-patience", type=int, default=PATIENCE)
+    parser.add_argument("--seed", type=int, default=SEED)
+    parser.add_argument("--sanity-only", action="store_true")
+    parser.add_argument("--resume", action="store_true")
+
+    args = parser.parse_args()
+
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", args.run_name):
+        parser.error("Run name must contain only letters, numbers, underscores or hyphens.")
+
+    if args.batch_size < 1 or args.epochs < 1 or args.num_workers < 0 or args.seed < 0:
+        parser.error("Invalid batch size, epoch count, worker count or seed.")
+
+    if not np.isfinite([args.lr, args.weight_decay, args.dropout, args.scheduler_factor]).all():
+        parser.error("Non-finite hyperparameter.")
+
+    if args.lr <= 0 or args.weight_decay < 0:
+        parser.error("Invalid learning rate or weight decay.")
+
+    if not 0 <= args.dropout < 1:
+        parser.error("Dropout must be between 0 and 1.")
+
+    if args.norm_groups < 1:
+        parser.error("Number of normalization groups must be positive.")
+
+    if args.normalization == "groupnorm" and any(channels % args.norm_groups != 0 for channels in [16, 32, 64, 128]):
+        parser.error("GroupNorm groups must divide all CNN channel counts.")
+
+    if args.scheduler_patience < 0 or args.early_stopping_patience < 1 or not 0 < args.scheduler_factor < 1:
+        parser.error("Invalid scheduler or early stopping settings.")
+
+    return args
+
+
+def configure_paths(args):
+    global MODELS, RESULTS, CHECKPOINT, LATEST_CHECKPOINT
+
+    MODELS = OUTPUT_ROOT / "models" if args.run_name == "temporal_cnn_gru_v2" else OUTPUT_ROOT / "models" / args.run_name
+    RESULTS = OUTPUT_ROOT / "results" / args.run_name
+    CHECKPOINT = MODELS / f"{args.run_name}.pt"
+    LATEST_CHECKPOINT = MODELS / f"{args.run_name}_latest.pt"
+
+    if args.resume:
+        if not CHECKPOINT.is_file() or not LATEST_CHECKPOINT.is_file():
+            raise FileNotFoundError(f"Missing best or latest checkpoint for run: {args.run_name}")
+
+    elif not args.sanity_only:
+        existing = [CHECKPOINT, LATEST_CHECKPOINT, RESULTS / "training_history.csv", RESULTS / "ranking_comparison.csv"]
+
+        if any(path.exists() for path in existing):
+            raise FileExistsError(f"Run '{args.run_name}' already exists. Use --resume or choose a different --run-name.")
+
+
+def get_configuration(args):
+    return {key: value for key, value in vars(args).items() if key not in ["epochs", "resume", "sanity_only"]}
+
+
+def legacy_configuration():
+    return {"run_name": "temporal_cnn_gru_v2", "batch_size": BATCH_SIZE, "num_workers": NUM_WORKERS, "lr": LEARNING_RATE, "weight_decay": WEIGHT_DECAY, "dropout": DROPOUT, "normalization": NORMALIZATION, "norm_groups": NORM_GROUPS, "scheduler_patience": SCHEDULER_PATIENCE, "scheduler_factor": SCHEDULER_FACTOR, "early_stopping_patience": PATIENCE, "seed": SEED}
 
 
 class MotherGroupDataset(Dataset):
@@ -83,6 +161,7 @@ class MotherGroupDataset(Dataset):
         indices = self.groups[index]
         group = self.candidates.iloc[indices]
         row = group.iloc[0]
+
         colony = row["colony"]
         mother_id = int(row["mother_id"])
         mother_frame = int(row["mother_frame"])
@@ -103,7 +182,6 @@ class MotherGroupDataset(Dataset):
         daughter_ids = sorted(daughter_frames)
         track_ids = [mother_id] + daughter_ids
         track_lookup = {track_id: i for i, track_id in enumerate(track_ids)}
-
         pair_indices = np.array([(track_lookup[int(a)], track_lookup[int(b)]) for a, b in zip(group["daughter_1_id"], group["daughter_2_id"])], dtype=np.int64)
 
         images = []
@@ -168,14 +246,7 @@ class MotherGroupDataset(Dataset):
         normalized_area = torch.log1p(areas) / np.log1p(CROP_SIZE * CROP_SIZE)
         geometry = torch.stack([centroid_y, centroid_x, normalized_area, visibility], dim=-1)
 
-        return {
-            "images": torch.from_numpy(np.ascontiguousarray(images)),
-            "masks": pooled_masks,
-            "geometry": geometry,
-            "pairs": torch.from_numpy(pair_indices),
-            "labels": torch.tensor(group["label"].to_numpy(), dtype=torch.float32),
-            "indices": torch.tensor(indices, dtype=torch.long)
-        }
+        return {"images": torch.from_numpy(np.ascontiguousarray(images)), "masks": pooled_masks, "geometry": geometry, "pairs": torch.from_numpy(pair_indices), "labels": torch.tensor(group["label"].to_numpy(), dtype=torch.float32), "indices": torch.tensor(indices, dtype=torch.long)}
 
 
 def collate_groups(batch):
@@ -192,13 +263,15 @@ def make_loader(dataset, batch_size, shuffle, num_workers):
 
 
 class SharedFrameEncoder(nn.Module):
-    def __init__(self):
+    def __init__(self, normalization=NORMALIZATION, norm_groups=NORM_GROUPS):
         super().__init__()
+
         layers = []
         in_channels = 2
 
         for out_channels in [16, 32, 64, 128]:
-            layers.extend([nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False), nn.BatchNorm2d(out_channels), nn.ReLU(inplace=True), nn.MaxPool2d(2)])
+            normalization_layer = nn.BatchNorm2d(out_channels) if normalization == "batchnorm" else nn.GroupNorm(norm_groups, out_channels)
+            layers.extend([nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1, bias=False), normalization_layer, nn.ReLU(inplace=True), nn.MaxPool2d(2)])
             in_channels = out_channels
 
         self.features = nn.Sequential(*layers)
@@ -208,18 +281,17 @@ class SharedFrameEncoder(nn.Module):
 
 
 class MotherCentricAssociationModel(nn.Module):
-    def __init__(self):
+    def __init__(self, normalization=NORMALIZATION, norm_groups=NORM_GROUPS, dropout=DROPOUT):
         super().__init__()
 
-        self.encoder = SharedFrameEncoder()
+        self.encoder = SharedFrameEncoder(normalization, norm_groups)
         self.context_projection = nn.Sequential(nn.AdaptiveAvgPool2d((4, 4)), nn.Flatten(), nn.Linear(128 * 4 * 4, EMBEDDING_DIM), nn.ReLU(inplace=True))
         self.track_projection = nn.Sequential(nn.Linear(128 + 4, EMBEDDING_DIM), nn.ReLU(inplace=True))
         self.pair_projection = nn.Sequential(nn.Linear(4 * EMBEDDING_DIM + 8, EMBEDDING_DIM), nn.ReLU(inplace=True))
         self.gru = nn.GRU(input_size=EMBEDDING_DIM, hidden_size=HIDDEN_DIM, num_layers=1, batch_first=True)
-        self.classifier = nn.Sequential(nn.Linear(HIDDEN_DIM, 64), nn.ReLU(inplace=True), nn.Dropout(DROPOUT), nn.Linear(64, 1))
+        self.classifier = nn.Sequential(nn.Linear(HIDDEN_DIM, 64), nn.ReLU(inplace=True), nn.Dropout(dropout), nn.Linear(64, 1))
 
     def encode_tracks(self, features, masks, geometry):
-        timepoints, channels, height, width = features.shape
         flattened_features = features.flatten(2).transpose(1, 2)
         weights = masks.flatten(2)
         mass = weights.sum(dim=-1, keepdim=True)
@@ -326,7 +398,6 @@ def sanity_check(dataset, model):
     with torch.no_grad():
         scores = forward_group(model, group)
         loss = listwise_loss(scores, group["labels"])
-
         reversed_pairs = group["pairs"].flip(dims=[1])
         reversed_scores = model(group["images"], group["masks"], group["geometry"], reversed_pairs)
 
@@ -344,6 +415,7 @@ def sanity_check(dataset, model):
 
 def train_epoch(model, loader, optimizer, epoch):
     model.train()
+
     total_loss, total_groups = 0.0, 0
     progress = tqdm(loader, desc=f"Epoch {epoch:02d} train", leave=False)
 
@@ -390,7 +462,6 @@ def predict(model, loader, description):
                 logits = forward_group(model, group)
 
                 predictions[group["indices"].numpy()] = logits.cpu().numpy()
-
                 loss = listwise_loss(logits, group["labels"])
 
                 if loss is not None:
@@ -446,7 +517,6 @@ def evaluate(model, val_loader, test_loader):
         for score in ["svm_rbf_score", "cnn_gru_score"]:
             metrics = v1.ranking_metrics(predictions, score, EXPECTED_DIVISIONS[split])
             v1.print_metrics(f"{split.upper()} | {score}", metrics)
-
             comparison.append({"split": split, "model": score, **metrics})
 
             coverage = v1.evaluate_coverage(predictions, score)
@@ -476,26 +546,34 @@ def evaluate(model, val_loader, test_loader):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
-    parser.add_argument("--num-workers", type=int, default=NUM_WORKERS)
-    parser.add_argument("--epochs", type=int, default=MAX_EPOCHS)
-    parser.add_argument("--sanity-only", action="store_true")
-    parser.add_argument("--resume", action="store_true")
-    args = parser.parse_args()
+    args = parse_args()
+    configure_paths(args)
+    configuration = get_configuration(args)
 
-    v1.set_seed(SEED)
+    v1.set_seed(args.seed)
 
     print("=" * 70)
     print("MOTHER-CENTRIC TEMPORAL CNN + GRU V2")
     print("=" * 70)
+    print(f"Run name: {args.run_name}")
     print(f"Device: {DEVICE}")
     print(f"Crop size: {CROP_SIZE}")
     print(f"Context frames: {CONTEXT_FRAMES}")
     print(f"Mother batch size: {args.batch_size}")
     print(f"DataLoader workers: {args.num_workers}")
-    print(f"Learning rate: {LEARNING_RATE}")
-    print(f"Weight decay: {WEIGHT_DECAY}")
+    print(f"Learning rate: {args.lr}")
+    print(f"Weight decay: {args.weight_decay}")
+    print(f"Dropout: {args.dropout}")
+    print(f"CNN normalization: {args.normalization}")
+
+    if args.normalization == "groupnorm":
+        print(f"GroupNorm groups: {args.norm_groups}")
+
+    print(f"Seed: {args.seed}")
+    print(f"Maximum epochs: {args.epochs}")
+    print(f"Scheduler patience: {args.scheduler_patience}")
+    print(f"Scheduler factor: {args.scheduler_factor}")
+    print(f"Early stopping patience: {args.early_stopping_patience}")
     print("Loss: Listwise softmax ranking")
     print("Mixed precision: Disabled")
     print(f"Checkpoint directory: {MODELS}")
@@ -519,7 +597,13 @@ def main():
 
     if args.resume:
         checkpoint = torch.load(LATEST_CHECKPOINT, map_location=DEVICE, weights_only=False)
+        saved_configuration = checkpoint.get("configuration", legacy_configuration())
+
+        if saved_configuration != configuration:
+            raise ValueError(f"Resume configuration mismatch.\nSaved: {saved_configuration}\nRequested: {configuration}")
+
         minimum, maximum = checkpoint["minimum"], checkpoint["maximum"]
+
     else:
         normalization = pd.read_csv(v1.RESULTS / "normalization.csv")
         minimum = float(normalization.iloc[0]["minimum"])
@@ -529,7 +613,6 @@ def main():
         raise ValueError("Invalid normalization bounds")
 
     print(f"\nNormalization bounds: {minimum:.3f}/{maximum:.3f}")
-    pd.DataFrame([{"minimum": minimum, "maximum": maximum}]).to_csv(RESULTS / "normalization.csv", index=False)
 
     train = inspect_training_groups(train)
 
@@ -541,7 +624,8 @@ def main():
     print(f"Validation mothers: {len(val_dataset):,}")
     print(f"Test mothers: {len(test_dataset):,}")
 
-    model = MotherCentricAssociationModel().to(DEVICE)
+    model = MotherCentricAssociationModel(normalization=args.normalization, norm_groups=args.norm_groups, dropout=args.dropout).to(DEVICE)
+
     print(f"Trainable parameters: {sum(p.numel() for p in model.parameters() if p.requires_grad):,}")
 
     sanity_check(train_dataset, model)
@@ -551,12 +635,20 @@ def main():
         print("\nSanity-only run complete.")
         return
 
+    MODELS.mkdir(parents=True, exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
+
+    run_configuration = {**configuration, "epochs": args.epochs, "crop_size": CROP_SIZE, "context_frames": CONTEXT_FRAMES, "embedding_dim": EMBEDDING_DIM, "hidden_dim": HIDDEN_DIM, "loss": "listwise_softmax", "mixed_precision": False}
+
+    (RESULTS / "config.json").write_text(json.dumps(run_configuration, indent=2) + "\n")
+    pd.DataFrame([{"minimum": minimum, "maximum": maximum}]).to_csv(RESULTS / "normalization.csv", index=False)
+
     train_loader = make_loader(train_dataset, args.batch_size, True, args.num_workers)
     val_loader = make_loader(val_dataset, args.batch_size, False, args.num_workers)
     test_loader = make_loader(test_dataset, args.batch_size, False, args.num_workers)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=0.5, patience=3)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="max", factor=args.scheduler_factor, patience=args.scheduler_patience)
 
     best_mrr = -np.inf
     best_epoch = 0
@@ -568,6 +660,7 @@ def main():
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
+
         best_mrr = checkpoint["best_mrr"]
         best_epoch = checkpoint["best_epoch"]
         epochs_without_improvement = checkpoint["epochs_without_improvement"]
@@ -608,37 +701,9 @@ def main():
         lr = optimizer.param_groups[0]["lr"]
         peak_memory = torch.cuda.max_memory_allocated() / (1024 ** 3) if DEVICE.type == "cuda" else 0.0
 
-        history.append({
-            "epoch": epoch,
-            "train_loss": train_loss,
-            "val_loss": val_loss,
-            "val_top1": metrics["top1"],
-            "val_top3": metrics["top3"],
-            "val_top5": metrics["top5"],
-            "val_top10": metrics["top10"],
-            "val_mrr": metrics["mrr"],
-            "learning_rate": lr,
-            "train_seconds": train_seconds,
-            "val_seconds": val_seconds,
-            "elapsed_seconds": elapsed,
-            "peak_gpu_memory_gib": peak_memory
-        })
+        history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "val_top1": metrics["top1"], "val_top3": metrics["top3"], "val_top5": metrics["top5"], "val_top10": metrics["top10"], "val_mrr": metrics["mrr"], "learning_rate": lr, "train_seconds": train_seconds, "val_seconds": val_seconds, "elapsed_seconds": elapsed, "peak_gpu_memory_gib": peak_memory})
 
-        state = {
-            "epoch": epoch,
-            "model_state_dict": model.state_dict(),
-            "optimizer_state_dict": optimizer.state_dict(),
-            "scheduler_state_dict": scheduler.state_dict(),
-            "minimum": minimum,
-            "maximum": maximum,
-            "best_mrr": best_mrr,
-            "best_epoch": best_epoch,
-            "epochs_without_improvement": epochs_without_improvement,
-            "history": history,
-            "crop_size": CROP_SIZE,
-            "context_frames": CONTEXT_FRAMES,
-            "architecture": "mother_centric_cnn_gru_v2"
-        }
+        state = {"epoch": epoch, "model_state_dict": model.state_dict(), "optimizer_state_dict": optimizer.state_dict(), "scheduler_state_dict": scheduler.state_dict(), "minimum": minimum, "maximum": maximum, "best_mrr": best_mrr, "best_epoch": best_epoch, "epochs_without_improvement": epochs_without_improvement, "history": history, "crop_size": CROP_SIZE, "context_frames": CONTEXT_FRAMES, "architecture": "mother_centric_cnn_gru_v2", "configuration": configuration}
 
         if improved:
             atomic_save(state, CHECKPOINT)
@@ -650,7 +715,7 @@ def main():
         print(f"Epoch {epoch:02d} | train={train_loss:.4f} | val={val_loss:.4f} | top1={metrics['top1'] * 100:.2f}% | top3={metrics['top3'] * 100:.2f}% | top5={metrics['top5'] * 100:.2f}% | top10={metrics['top10'] * 100:.2f}% | MRR={metrics['mrr']:.4f} | lr={lr:.6f} | {elapsed / 60:.1f} min{' | BEST' if improved else ''}")
         print(f"Training: {train_seconds / 60:.2f} min | Validation: {val_seconds / 60:.2f} min | Peak GPU memory: {peak_memory:.2f} GiB")
 
-        if epochs_without_improvement >= PATIENCE:
+        if epochs_without_improvement >= args.early_stopping_patience:
             print(f"\nEarly stopping at epoch {epoch}")
             break
 
