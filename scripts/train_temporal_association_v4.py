@@ -186,8 +186,6 @@ def main():
 
         print(f"\nResuming at epoch {start_epoch}")
 
-    v1.print_metrics("SVM VALIDATION BASELINE", v1.ranking_metrics(val, "svm_rbf_score", v2.EXPECTED_DIVISIONS["val"]))
-
     for epoch in range(start_epoch, args.epochs + 1):
         start = time.time()
 

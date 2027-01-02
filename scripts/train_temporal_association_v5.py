@@ -102,12 +102,12 @@ def main():
 
     v2.configure_paths(args)
 
-    configuration = {**v2.get_configuration(args), "architecture": "mother_centric_cnn_transformer_v4b", "num_heads": NUM_HEADS, "encoder_layers": ENCODER_LAYERS, "feedforward_dim": FEEDFORWARD_DIM, "transformer_dropout": TRANSFORMER_DROPOUT, "positional_encoding": "sinusoidal", "max_sequence_length": MAX_SEQUENCE_LENGTH, "temporal_aggregation": "mean_pooling"}
+    configuration = {**v2.get_configuration(args), "architecture": "mother_centric_cnn_transformer_v5", "num_heads": NUM_HEADS, "encoder_layers": ENCODER_LAYERS, "feedforward_dim": FEEDFORWARD_DIM, "transformer_dropout": TRANSFORMER_DROPOUT, "positional_encoding": "sinusoidal", "max_sequence_length": MAX_SEQUENCE_LENGTH, "temporal_aggregation": "mean_pooling"}
 
     v1.set_seed(args.seed)
 
     print("=" * 70)
-    print("MOTHER-CENTRIC TEMPORAL CNN + TRANSFORMER V4B")
+    print("MOTHER-CENTRIC TEMPORAL CNN + TRANSFORMER V5")
     print("=" * 70)
     print(json.dumps(configuration, indent=2))
     print(f"Device: {DEVICE}")
@@ -211,8 +211,6 @@ def main():
 
         print(f"\nResuming at epoch {start_epoch}")
 
-    v1.print_metrics("SVM VALIDATION BASELINE", v1.ranking_metrics(val, "svm_rbf_score", v2.EXPECTED_DIVISIONS["val"]))
-
     for epoch in range(start_epoch, args.epochs + 1):
         start = time.time()
 
@@ -245,7 +243,7 @@ def main():
 
         history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss, "val_top1": metrics["top1"], "val_top3": metrics["top3"], "val_top5": metrics["top5"], "val_top10": metrics["top10"], "val_mrr": metrics["mrr"], "learning_rate": lr, "train_seconds": train_seconds, "val_seconds": val_seconds, "elapsed_seconds": elapsed, "peak_gpu_memory_gib": peak_memory})
 
-        state = {"epoch": epoch, "model_state_dict": model.state_dict(), "optimizer_state_dict": optimizer.state_dict(), "scheduler_state_dict": scheduler.state_dict(), "minimum": minimum, "maximum": maximum, "best_mrr": best_mrr, "best_epoch": best_epoch, "epochs_without_improvement": epochs_without_improvement, "history": history, "crop_size": v2.CROP_SIZE, "context_frames": v2.CONTEXT_FRAMES, "architecture": "mother_centric_cnn_transformer_v4b", "configuration": configuration}
+        state = {"epoch": epoch, "model_state_dict": model.state_dict(), "optimizer_state_dict": optimizer.state_dict(), "scheduler_state_dict": scheduler.state_dict(), "minimum": minimum, "maximum": maximum, "best_mrr": best_mrr, "best_epoch": best_epoch, "epochs_without_improvement": epochs_without_improvement, "history": history, "crop_size": v2.CROP_SIZE, "context_frames": v2.CONTEXT_FRAMES, "architecture": "mother_centric_cnn_transformer_v5", "configuration": configuration}
 
         if improved:
             v2.atomic_save(state, v2.CHECKPOINT)

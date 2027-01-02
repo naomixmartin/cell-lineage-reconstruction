@@ -195,7 +195,8 @@ def evaluate(model, val_loader, test_loader):
 
         for score in ["svm_rbf_score", "cnn_gru_score"]:
             metrics = v1.ranking_metrics(predictions, score, v2.EXPECTED_DIVISIONS[split])
-            v1.print_metrics(f"{split.upper()} | {score}", metrics)
+            if score != "svm_rbf_score":
+                v1.print_metrics(f"{split.upper()} | {score}", metrics)
             comparison.append({"split": split, "model": score, **metrics})
 
             coverage = v1.evaluate_coverage(predictions, score)
@@ -214,14 +215,14 @@ def evaluate(model, val_loader, test_loader):
     coverage_results.to_csv(v2.RESULTS / "coverage_comparison.csv", index=False)
     visible_results.to_csv(v2.RESULTS / "fully_visible_comparison.csv", index=False)
 
-    print("\nFINAL RANKING COMPARISON")
-    print(comparison.round(4).to_string(index=False))
+    print("\nFINAL RANKING RESULTS")
+    print(comparison[comparison["model"] != "svm_rbf_score"].round(4).to_string(index=False))
 
     print("\nPERFORMANCE BY GROUND-TRUTH COVERAGE")
-    print(coverage_results.round(4).to_string(index=False))
+    print(coverage_results[coverage_results["model"] != "svm_rbf_score"].round(4).to_string(index=False))
 
-    print("\nFULLY VISIBLE CANDIDATE COMPARISON")
-    print(visible_results.round(4).to_string(index=False))
+    print("\nFULLY VISIBLE CANDIDATE RESULTS")
+    print(visible_results[visible_results["model"] != "svm_rbf_score"].round(4).to_string(index=False))
 
 
 def main():
@@ -347,8 +348,6 @@ def main():
         start_epoch = checkpoint["epoch"] + 1
 
         print(f"\nResuming at epoch {start_epoch}")
-
-    v1.print_metrics("SVM VALIDATION BASELINE", v1.ranking_metrics(val, "svm_rbf_score", v2.EXPECTED_DIVISIONS["val"]))
 
     for epoch in range(start_epoch, args.epochs + 1):
         start = time.time()
