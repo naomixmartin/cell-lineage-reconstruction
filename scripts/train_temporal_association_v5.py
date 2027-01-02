@@ -97,8 +97,8 @@ def transformer_sanity_check(dataset, model):
 def main():
     args = v2.parse_args()
 
-    if not args.run_name.startswith("temporal_cnn_gru_v4b"):
-        raise ValueError("Use a run name beginning with temporal_cnn_gru_v4b.")
+    if not args.run_name.startswith("temporal_cnn_gru_v5"):
+        raise ValueError("Use a run name beginning with temporal_cnn_gru_v5.")
 
     v2.configure_paths(args)
 
